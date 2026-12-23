@@ -39,6 +39,36 @@ function isValidEventType(v: unknown): v is EventType {
   );
 }
 
+// Liste "clienti" per lingua nell'account Brevo, per poter scrivere a ogni mercato nella sua lingua.
+const CUSTOMER_LIST_BY_MARKET: Record<string, number | null> = {
+  it: null,
+  es: 5,
+  us: 8,
+  nl: 6,
+  fi: 7,
+};
+
+// La lingua non arriva nel corpo della richiesta: la leggiamo dall'ultimo pagamento riuscito.
+// Chi non ha pagato (es. solo registrazione) non entra in nessuna lista clienti.
+async function customerListId(
+  supabase: ReturnType<typeof createClient>,
+  email: string,
+): Promise<number | null> {
+  const { data, error } = await supabase
+    .from("checkout_sessions")
+    .select("market")
+    .ilike("customer_email", email.replace(/[\\%_]/g, "\\$&"))
+    .eq("payment_status", "paid")
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error) {
+    console.error("[sync-brevo-contact] market lookup failed", error.message);
+    return null;
+  }
+  const market = (data?.[0] as { market?: string } | undefined)?.market;
+  return market ? CUSTOMER_LIST_BY_MARKET[market] ?? null : null;
+}
+
 function splitName(name?: string): { FIRSTNAME?: string; LASTNAME?: string } {
   if (!name || typeof name !== "string") return {};
   const trimmed = name.trim();
@@ -114,6 +144,8 @@ Deno.serve(async (req) => {
     const id = Number.parseInt(brevoListIdRaw, 10);
     if (Number.isFinite(id) && id > 0) listIds.push(id);
   }
+  const marketListId = await customerListId(supabase, email);
+  if (marketListId) listIds.push(marketListId);
 
   const nameParts = splitName(body.name);
   const attributes: Record<string, unknown> = {
